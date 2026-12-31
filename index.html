@@ -2435,7 +2435,7 @@ function longSclReportRows(now=Date.now(),selection=performanceSelection){
 }
 function renderLongSclReport(){
  const rows=longSclReportRows();
- document.getElementById('longSclReportCount').textContent=rows.length+' unit • Durasi aktif mulai sampai selesai; waktu istirahat stall dikecualikan. Unit Batal dikecualikan.';
+ document.getElementById('longSclReportCount').textContent=rows.length+' unit • Durasi aktif mulai sampai selesai; waktu istirahat stall dikecualikan. Unit Batal dan WIP dikecualikan.';
  document.getElementById('longSclReportPreview').innerHTML=rows.length?'<table><thead><tr>'+longSclHeaders.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map((v,i)=>'<td'+([6,7].includes(i)?' class="complaint-cell"':'')+'>'+esc(String(v))+'</td>').join('')+'</tr>').join('')+'</tbody></table>':'<p>Tidak ada unit dengan durasi SCL valid &gt;60 menit pada pilihan ini. Periksa status sinkronisasi bila data belum tersedia.</p>';
 }
 
@@ -2510,6 +2510,31 @@ function managementWipRows(s){
  }).sort((a,b)=>String(a.r.site).localeCompare(String(b.r.site))||String(a.r.tanggal).localeCompare(String(b.r.tanggal))||String(a.r.no_antrian).localeCompare(String(b.r.no_antrian),undefined,{numeric:true}));
 }
 
+function managementWaitStats(rows,now=Date.now()){
+ const started=rows.filter(r=>String(r.mulai||'').trim()&&!['batal','wip'].includes(String(r.status||'').trim().toLowerCase()));
+ const values=[];let invalid=0,crossDay=0;
+ const wibDay=v=>Math.floor((timeStamp(v)+7*3600000)/86400000);
+ for(const r of started){const start=waitStart(r),minutes=calcMinutesDiff(start,r.mulai);if(minutes===null||timeStamp(r.mulai)>now)invalid++;else if(wibDay(start)!==wibDay(r.mulai))crossDay++;else values.push(minutes);}
+ return {count:values.length,invalid,crossDay,average:mean(values)};
+}
+function managementSclStats(rows,now=Date.now()){
+ const groups=[{label:'Level 0–1',levels:[0,1],values:[]},{label:'Level 2',levels:[2],values:[]},{label:'Level 3',levels:[3],values:[]}];
+ let unclassified=0,invalid=0,crossDay=0;
+ const wibDay=v=>Math.floor((timeStamp(v)+7*3600000)/86400000);
+ for(const r of rows.filter(terminal)){
+  const group=groups.find(g=>g.levels.includes(managementDamageLevel(r).level));if(!group){unclassified++;continue;}
+  const minutes=sclMinutes(r);if(minutes===null||!Number.isFinite(minutes)||timeStamp(r.selesai)>now){invalid++;continue;}
+  if(wibDay(r.mulai)!==wibDay(r.selesai)){crossDay++;continue;}
+  group.values.push(minutes);
+ }
+ return {groups:groups.map(g=>({label:g.label,count:g.values.length,average:mean(g.values)})),unclassified,invalid,crossDay};
+}
+function managementChange(before,after){
+ if(before===null||after===null||!Number.isFinite(before)||!Number.isFinite(after))return {delta:null,percent:null};
+ return {delta:after-before,percent:before===0?null:(after-before)/before*100};
+}
+function managementLoadSeries(s,site){return [...s.dates].sort().map(date=>({date,count:s.rows.filter(r=>r.site===site&&r.tanggal===date).length}));}
+function managementWaitSeries(s,site){return [...s.dates].sort().map(date=>({date,...managementWaitStats(s.rows.filter(r=>r.tanggal===date&&(site==='TOTAL'||r.site===site)),s.now)}));}
 function managementPpt(s){
  const ppt=new PptxGenJS();ppt.defineLayout({name:'POLYTRON',width:13.23,height:7.48});ppt.layout='POLYTRON';ppt.author='2Wheels Service Center';ppt.title='Laporan Operasional 2Wheels';ppt.company='Polytron';ppt.lang='id-ID';ppt.theme={headFontFace:'Arial',bodyFontFace:'Arial',lang:'id-ID'};
  ppt.defineSlideMaster({title:'POLYTRON',objects:[{image:{data:REPORT_BACKGROUND,x:0,y:0,w:13.23,h:7.48}}],slideNumber:{x:10.05,y:7.02,w:.35,h:.2,color:'666666',fontFace:'Arial',fontSize:9}});
@@ -2555,6 +2580,77 @@ function managementPpt(s){
  const achievementCell=g=>(g.achievedPct===null?'—':fmt(g.achievedPct)+'%')+' ('+g.achieved+'/'+g.total+')';
  const achievementRows=siteGroups.map(g=>[g.label,g.rows.length,...efficiencyLevelGroups(g.rows).map(achievementCell),g.rows.filter(r=>managementDamageLevel(r).level===null).length]);
  matrixSlide('Pencapaian target service per site',period+' • Persentase unit selesai yang mencapai target durasi total',['Site','Unit selesai','Level 0–1\n<60 menit','Level 2\n≤90 menit','Level 3\n≤120 menit','Tanpa level'],achievementRows,[1.12,1.6,2.5,2.5,2.5,1.7],'Setiap sel: % tercapai dan QTY tercapai / total unit selesai pada level yang sama. Durasi invalid tetap dalam pembagi.');
+ const waitGroups=[...s.sites.map(site=>({site,rows:s.rows.filter(r=>r.site===site)})),{site:'TOTAL',rows:s.rows}];
+ const waitPage=base('AVG waktu tunggu per site',period+' • Dari masuk antrean sampai mulai dikerjakan di stall');
+ const waitRows=waitGroups.map(g=>{const v=managementWaitStats(g.rows,s.now);return [g.site,v.count,v.average===null?'—':fmt(v.average)+' menit',v.crossDay+' / '+v.invalid];});
+ waitPage.addTable([['Site','Unit dihitung','AVG tunggu','Lintas hari / invalid'].map(t=>({text:t,options:{bold:true,color:'FFFFFF',fill:c.ink}})),...waitRows.map((row,i)=>row.map((v,j)=>({text:String(v),options:{bold:j===2||row[0]==='TOTAL',fill:row[0]==='TOTAL'?'E8EDF3':i%2?c.light:'FFFFFF',color:c.ink,align:j?'center':'left'}})))],{x:.65,y:1.85,w:11.92,colW:[2.12,2.7,3.7,3.4],fontFace:'Arial',fontSize:18,rowH:.54,margin:7,border:{pt:.5,color:c.line},autoPage:false});
+ text(waitPage,'Walk-in: ambil antrean → mulai kerja. Booking: check-in → mulai kerja. Waktu pengerjaan tidak dihitung.',.65,6.03,11.92,.24,11,{color:c.muted});
+ text(waitPage,'Hanya waktu tunggu pada hari yang sama (WIB). WIP, batal, lintas hari, dan waktu invalid tidak masuk AVG.',.65,6.34,11.92,.24,11,{color:c.muted});
+ waitPage.addNotes('AVG tunggu = rata-rata selisih mulai dengan dibuat untuk walk-in, atau checkin untuk booking. Tidak memakai waktu selesai dan tidak menambahkan durasi pengerjaan. Unit belum mulai, batal, WIP, antrean lintas hari kalender WIB, waktu negatif/kosong, serta mulai di masa depan dikecualikan. Tanggal dan site mengikuti pilihan report. TOTAL dihitung dari seluruh unit valid, bukan rata-rata AVG per site.');
+ const sclPage=base('AVG pengerjaan (SCL) per site dan level',period+' • Satuan menit • Angka dalam kurung = unit dihitung');
+ const sclRows=waitGroups.map(g=>{const v=managementSclStats(g.rows,s.now);return [g.site,...v.groups.map(level=>level.average===null?'—':fmt(level.average)+' ('+level.count+')'),v.unclassified+' / '+(v.invalid+v.crossDay)];});
+ sclPage.addTable([['Site','Level 0–1','Level 2','Level 3','Tanpa level / invalid*'].map(t=>({text:t,options:{bold:true,color:'FFFFFF',fill:c.ink}})),...sclRows.map((row,i)=>row.map((v,j)=>({text:String(v),options:{bold:row[0]==='TOTAL'||j===0,fill:row[0]==='TOTAL'?'E8EDF3':i%2?c.light:'FFFFFF',color:c.ink,align:j?'center':'left'}})))],{x:.65,y:1.85,w:11.92,colW:[1.52,2.4,2.4,2.4,3.2],fontFace:'Arial',fontSize:18,rowH:.54,margin:7,border:{pt:.5,color:c.line},autoPage:false});
+ text(sclPage,'SCL = waktu selesai − mulai pengerjaan − jeda stall. Hanya unit selesai / invoice / FBB, sesuai level pilihan SA.',.65,6.03,11.92,.24,11,{color:c.muted});
+ text(sclPage,'*Waktu invalid atau pengerjaan lintas hari dikecualikan. WIP, batal, dan unit masih dikerjakan tidak masuk AVG.',.65,6.34,11.92,.24,11,{color:c.muted});
+ sclPage.addNotes('Rata-rata SCL per kelompok level dan site memakai unit terminal dengan mulai/selesai valid dan pada hari kalender WIB yang sama, dikurangi gabungan interval jeda stall. Unit tanpa level dicatat terpisah. Waktu selesai di masa depan dikecualikan. TOTAL dihitung ulang dari semua unit valid, bukan rata-rata antar-site. Awal antrean/check-in tidak memengaruhi SCL.');
+ const compareDates=[...s.dates].sort(),firstDate=compareDates[0],lastDate=compareDates.at(-1);
+ const shortDate=d=>d.slice(8,10)+'/'+d.slice(5,7);
+ const progressSlide=(title,getStats)=>{
+  const page=base(title,fmtDT(lastDate)+' dibanding '+fmtDT(firstDate)+' • Menit • Tanggal awal dan akhir pilihan');
+  const comparisons=[...s.sites,'TOTAL'].map(site=>{
+   const rows=site==='TOTAL'?s.rows:s.rows.filter(r=>r.site===site),before=getStats(rows.filter(r=>r.tanggal===firstDate)),after=getStats(rows.filter(r=>r.tanggal===lastDate));
+   return {site,before,after,...managementChange(before.average,after.average)};
+  });
+  const tableRows=comparisons.map(g=>[g.site,fmt(g.before.average),fmt(g.after.average),g.delta===null?'—':(g.delta>0?'+':'')+fmt(g.delta),g.delta===null?'—':g.delta===0?'Tetap 0%':(g.delta<0?'▼ ':'▲ ')+(g.percent===null?'dari 0':fmt(Math.abs(g.percent))+'%'),g.before.count+' → '+g.after.count]);
+  page.addTable([['Site',shortDate(firstDate)+' (menit)',shortDate(lastDate)+' (menit)','Selisih (menit)','Perubahan','Unit awal → akhir'].map(t=>({text:t,options:{bold:true,color:'FFFFFF',fill:c.ink,align:'center'}})),...tableRows.map((row,i)=>row.map((v,j)=>({text:String(v),options:{bold:j===4||row[0]==='TOTAL',fill:row[0]==='TOTAL'?'E8EDF3':i%2?c.light:'FFFFFF',color:j===4&&comparisons[i].delta!==null?(comparisons[i].delta<0?c.green:comparisons[i].delta>0?c.red:c.muted):c.ink,align:j?'center':'left'}})))],{x:.65,y:1.75,w:11.92,colW:[1.12,2,2,2.1,2.4,2.3],fontFace:'Arial',fontSize:17,rowH:.5,margin:7,border:{pt:.5,color:c.line},autoPage:false});
+  const total=comparisons.at(-1),small=comparisons.filter(g=>g.site!=='TOTAL'&&(g.before.count<3||g.after.count<3)).map(g=>g.site);
+  const finding=total.delta===null?'Data pada kedua tanggal belum cukup untuk membandingkan AVG total.':total.delta===0?'AVG total tidak berubah.':'AVG total '+(total.delta<0?'turun ':'naik ')+fmt(Math.abs(total.delta))+' menit'+(total.percent===null?'':' ('+fmt(Math.abs(total.percent))+'%)')+'.';
+  text(page,finding,.65,5.9,11.92,.28,14,{bold:true});
+  text(page,(small.length?'Sampel <3 unit pada salah satu tanggal: '+small.join(', ')+'. Interpretasikan dengan hati-hati.':'TOTAL dihitung dari semua unit valid, bukan rata-rata antar-site.')+' Hijau: lebih cepat. Merah: lebih lama.',.65,6.28,11.92,.3,11,{color:c.muted});
+  page.addNotes('Perubahan = (AVG akhir − AVG awal) / AVG awal × 100%. Selisih memakai angka sebelum pembulatan. Jika AVG awal nol, persentase tidak dihitung. Sampel kosong ditampilkan —. Tanggal antara tidak masuk perbandingan endpoint. Filter waktu valid, status dan lintas hari sama dengan tabel AVG terkait. Rincian '+JSON.stringify(comparisons));
+ };
+ if(compareDates.length>=2){
+
+  ['Level 0–1','Level 2','Level 3'].forEach((label,i)=>progressSlide('Perubahan SCL '+label+' per site',rows=>managementSclStats(rows,s.now).groups[i]));
+ }else{
+  text(sclPage,'Pilih minimal 2 tanggal untuk menampilkan slide perbandingan SCL.',.65,5.77,11.92,.22,11,{color:c.muted});
+ }
+ const waitTrendSites=[...s.sites,'TOTAL'];
+ for(let dateStart=0;dateStart<compareDates.length;dateStart+=12){
+  const dates=compareDates.slice(dateStart,dateStart+12);
+  for(let siteStart=0;siteStart<waitTrendSites.length;siteStart+=2){
+   const sites=waitTrendSites.slice(siteStart,siteStart+2),page=base('Tren waktu tunggu per site',fmtDT(dates[0])+' – '+fmtDT(dates.at(-1))+' • Seluruh tanggal terpilih • AVG dalam menit');
+   sites.forEach((site,i)=>{
+    const series=managementWaitSeries(s,site),chunk=series.filter(v=>dates.includes(v.date)),x=.7+i*6.1;
+    const change=managementChange(series[0].average,series.at(-1).average);
+    text(page,site,x,1.64,5.65,.3,21,{bold:true});
+    const label=compareDates.length<2?'Satu tanggal dipilih.':change.delta===null?'Data awal/akhir belum cukup untuk perbandingan.':(change.delta===0?'Tidak berubah':(change.delta<0?'Turun ':'Naik ')+fmt(Math.abs(change.delta))+' menit')+(change.percent===null?'': ' ('+fmt(Math.abs(change.percent))+'%)')+' sejak '+shortDate(firstDate);
+    text(page,label,x,2.02,5.65,.4,13,{color:change.delta===null?c.muted:change.delta<0?c.green:change.delta>0?c.red:c.muted});
+    page.addChart(ppt.ChartType.line,[{name:site,labels:chunk.map(v=>shortDate(v.date)),values:chunk.map(v=>v.average)}],{x,y:2.55,w:5.65,h:3.05,showLegend:false,showTitle:false,showValue:true,dataLabelPosition:'t',dataLabelFormatCode:'0.0',dataLabelColor:c.ink,displayBlanksAs:'gap',chartColors:['2670B8'],lineSize:2,lineDataSymbol:'circle',lineDataSymbolSize:6,catAxisLabelFontFace:'Arial',catAxisLabelFontSize:11,valAxisLabelFontFace:'Arial',valAxisLabelFontSize:11,valAxisMinVal:0,valAxisMaxVal:Math.max(5,...series.map(v=>v.average||0))*1.2,valAxisNumFmt:'0',valGridLine:{color:c.line,size:1},catGridLine:{style:'none'},showShadow:false});
+    text(page,'Unit per tanggal: '+chunk.map(v=>v.count).join(' / '),x,5.7,5.65,.25,11,{color:c.muted});
+   });
+   text(page,'Tanpa unit valid = titik kosong, bukan 0 menit. Jumlah unit mengikuti urutan tanggal pada grafik.',.65,6.07,11.92,.24,11,{color:c.muted});
+   text(page,'WIP, batal, waktu invalid dan antrean lintas hari dikecualikan. TOTAL memakai seluruh unit valid. Sampel <3 unit perlu kehati-hatian.',.65,6.37,11.92,.24,11,{color:c.muted});
+   page.addNotes('Semua tanggal yang dicentang ditampilkan berurutan, maksimal 12 per halaman. Garis terputus pada tanggal tanpa unit valid. Perubahan angka atas grafik membandingkan tanggal pertama dan terakhir pilihan. SCL tetap pada slide tersendiri. Data '+JSON.stringify(sites.map(site=>({site,series:managementWaitSeries(s,site)}))));
+  }
+ }
+ const datePageSize=12;
+ for(let dateStart=0;dateStart<compareDates.length;dateStart+=datePageSize){
+  const dateChunk=compareDates.slice(dateStart,dateStart+datePageSize);
+  for(let siteStart=0;siteStart<s.sites.length;siteStart+=2){
+   const sites=s.sites.slice(siteStart,siteStart+2),page=base('Tren load masuk per site',period+' • Booking + walk-in • QTY menurut tanggal servis');
+   sites.forEach((site,i)=>{
+    const series=managementLoadSeries(s,site),chunk=series.filter(v=>dateChunk.includes(v.date)),change=managementChange(series[0].count,series.at(-1).count),x=.7+i*6.1;
+    text(page,site,x,1.64,5.65,.3,21,{bold:true});
+    const label=compareDates.length<2?'Pilih ≥2 tanggal untuk melihat perubahan.':series[0].count+' → '+series.at(-1).count+' unit; '+(change.delta===0?'tetap':(change.delta>0?'naik ':'turun ')+Math.abs(change.delta)+' unit')+(change.percent===null?' (basis awal 0)': ' ('+fmt(Math.abs(change.percent))+'%)');
+    text(page,label,x,2.02,5.65,.4,13,{color:c.muted});
+    page.addChart(ppt.ChartType.line,[{name:site,labels:chunk.map(v=>shortDate(v.date)),values:chunk.map(v=>v.count)}],{x,y:2.58,w:5.65,h:3.15,showLegend:false,showTitle:false,showValue:true,dataLabelPosition:'t',dataLabelFormatCode:'0',dataLabelColor:c.ink,dataLabelBkgrdColors:false,dataLabelFormatCodeSourceLinked:false,chartColors:['2670B8'],lineSize:2,lineDataSymbol:'circle',lineDataSymbolSize:6,catAxisLabelFontFace:'Arial',catAxisLabelFontSize:11,valAxisLabelFontFace:'Arial',valAxisLabelFontSize:11,valAxisMinVal:0,valAxisMajorUnit:Math.max(1,Math.ceil((Math.max(2,...series.map(v=>v.count))+2)/5)),valAxisMaxVal:Math.max(2,...series.map(v=>v.count))+2,valAxisNumFmt:'0',valGridLine:{color:c.line,size:1},catGridLine:{style:'none'},showBorder:false,showCatName:false,showShadow:false});
+   });
+   text(page,'Load mencakup seluruh status, termasuk WIP dan batal. Perubahan membandingkan tanggal pertama dan terakhir pilihan.',.65,6.02,11.92,.24,11,{color:c.muted});
+   text(page,'Tanggal ditampilkan: '+fmtDT(dateChunk[0])+' – '+fmtDT(dateChunk.at(-1))+'. Tanggal tanpa antrean = 0. Kenaikan load tidak otomatis berarti kinerja membaik.',.65,6.33,11.92,.24,11,{color:c.muted});
+   page.addNotes('Grafik native PowerPoint. Data dihitung dari baris antrean tersinkron pada tanggal servis, bukan tanggal pembuatan booking. Status saat ekspor. Setiap tanggal terpilih ditampilkan, maksimal 12 tanggal per halaman. Data '+JSON.stringify(sites.map(site=>({site,series:managementLoadSeries(s,site)}))));
+  }
+ }
  for(const date of s.dates){
   const results=bookingStallOutcomes(s.rows,s.sites,date),pageSize=6;
   for(let start=0;start<results.length;start+=pageSize){
